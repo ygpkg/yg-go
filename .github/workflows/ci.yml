@@ -7,6 +7,9 @@ on:
       - main
       - dev/*
       - release-*
+  pull_request:
+    branches:
+      - main
 
 
 jobs:
@@ -27,3 +30,53 @@ jobs:
       - name: Run Tests
         run: go test ./...
 
+  # prompt 包的三方言测试：SQLite 内存/临时库 + PostgreSQL 18 + MySQL 8.4。
+  # 两个 DSN 都注入真值；测试内部若发现 --- SKIP 视为失败（AC2 要求真跑）。
+  prompt-tests:
+    name: Prompt tests (SQLite + PostgreSQL + MySQL)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: prompt_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d prompt_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: prompt_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PROMPT_TEST_PG_DSN: postgres://postgres:postgres@127.0.0.1:5432/prompt_test?sslmode=disable
+      PROMPT_TEST_MYSQL_DSN: root:root@tcp(127.0.0.1:3306)/prompt_test?charset=utf8mb4&parseTime=True&loc=Local
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+      - name: Vet prompt package
+        run: go vet ./prompt/...
+      - name: Run prompt tests (SQLite + PostgreSQL + MySQL, no skip allowed)
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./prompt/... | tee /tmp/prompt-test.log
+          if grep -q -- "--- SKIP" /tmp/prompt-test.log; then
+            echo "::error::prompt dialect tests were skipped; check postgres/mysql services and PROMPT_TEST_*_DSN"
+            exit 1
+          fi

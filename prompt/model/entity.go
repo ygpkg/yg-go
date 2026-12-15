@@ -1,27 +1,23 @@
 package model
 
 import (
-	"encoding/json"
+	"time"
+
 	"gorm.io/gorm"
 )
 
-// TableNameCorePrompt 变式题目集 prompt 主表名
-const TableNameCorePrompt = "core_prompt"
-
-// PromptStatus prompt 启用/禁用状态枚举
-type PromptStatus int
-
-// PromptStatusEnabled 启用；PromptStatusDisabled 禁用
+// 表名常量。表名取复数，与 core_files / core_tags / core_rollouts 等项目内其他计数类表一致。
 const (
-	PromptStatusEnabled  PromptStatus = 1
-	PromptStatusDisabled PromptStatus = 0
+	// TableNamePrompt 是提示词主表表名。
+	TableNamePrompt = "core_prompts"
+	// TableNamePromptVersion 是提示词版本表表名。
+	TableNamePromptVersion = "core_prompt_versions"
 )
 
-// EnumType prompt 变量键值类型，区分 string/int/enum/bool/float/list
+// EnumType 是 prompt 变量声明中的类型枚举。
 type EnumType string
 
-// VarKeyTypeString 字符串类型；VarKeyTypeInt 整数类型；VarKeyTypeEnum 枚举类型；
-// VarKeyTypeBool 布尔类型；VarKeyTypeFloat 浮点类型；VarKeyTypeList 列表类型
+// 支持的变量类型。
 const (
 	VarKeyTypeString EnumType = "string"
 	VarKeyTypeInt    EnumType = "int"
@@ -31,7 +27,7 @@ const (
 	VarKeyTypeList   EnumType = "list"
 )
 
-// VarKey declares a prompt template variable, including its name, type, validation rules, and default value.
+// VarKey 声明一个模板变量及其类型、校验规则和默认值。
 type VarKey struct {
 	Name       string   `json:"name"`
 	Type       EnumType `json:"type"`
@@ -45,66 +41,45 @@ type VarKey struct {
 	MaxItems   int      `json:"max_items"`
 }
 
-// CorePrompt prompt 模板主表实体，归属公司并按应用+业务分组划分，code 用于业务硬编码查找
-type CorePrompt struct {
-	gorm.Model
-	CompanyID       uint         `gorm:"column:company_id;type:bigint unsigned;not null;comment:公司ID;index:idx_cp_company" json:"company_id"`
-	Uin             uint         `gorm:"column:uin;type:bigint unsigned;not null;default:0;comment:创建人UIN" json:"uin"`
-	App             string       `gorm:"column:app;type:varchar(64);not null;comment:所属应用(如dotteacher/dotworker)" json:"app"`
-	Group           string       `gorm:"column:group;type:varchar(64);not null;comment:业务分组(如question_variant)" json:"group"`
-	Name            string       `gorm:"column:name;type:varchar(128);not null;comment:模板名称" json:"name"`
-	Code            string       `gorm:"column:code;type:varchar(64);not null;comment:模板编码(业务硬编码查找);index:idx_cp_code,unique" json:"code"`
-	LatestVersionID uint         `gorm:"column:latest_version_id;type:bigint unsigned;not null;default:0;comment:当前生效的最新版本ID" json:"latest_version_id"`
-	Status          PromptStatus `gorm:"column:status;type:tinyint;not null;default:1;comment:1启用 0禁用" json:"status"`
-	CreatedUin      uint         `gorm:"column:created_uin;type:bigint unsigned;not null;default:0;comment:创建人UIN" json:"created_uin"`
-	UpdatedUin      uint         `gorm:"column:updated_uin;type:bigint unsigned;not null;default:0;comment:更新人UIN" json:"updated_uin"`
+// Prompt 是提示词主记录。
+//
+// 业务身份由 app + group + key 唯一确定；group / key 是 SQL 保留字，
+// 所有查询都必须通过 GORM 的 map / clause 引用列名，不能手写裸 SQL。
+// latest_version_id=0 表示从未发布。
+type Prompt struct {
+	ID              uint           `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	CreatedAt       time.Time      `gorm:"column:created_at;autoCreateTime" json:"created_at"`
+	UpdatedAt       time.Time      `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
+	DeletedAt       gorm.DeletedAt `gorm:"column:deleted_at" json:"deleted_at,omitempty"`
+	App             string         `gorm:"column:app;type:varchar(64);not null" json:"app"`
+	Group           string         `gorm:"column:group;type:varchar(64);not null" json:"group"`
+	Key             string         `gorm:"column:key;type:varchar(64);not null" json:"key"`
+	Name            string         `gorm:"column:name;type:varchar(128);not null" json:"name"`
+	Describe        string         `gorm:"column:describe;type:varchar(255);not null;default:''" json:"describe"`
+	LatestVersionID uint           `gorm:"column:latest_version_id;not null;default:0" json:"latest_version_id"`
+	Enabled         bool           `gorm:"column:enabled;not null;default:true" json:"enabled"`
+	CreatedByUin    uint           `gorm:"column:created_by_uin;not null;default:0" json:"created_by_uin"`
+	UpdatedByUin    uint           `gorm:"column:updated_by_uin;not null;default:0" json:"updated_by_uin"`
 }
 
-// TableName 返回 CorePrompt 表名
-func (CorePrompt) TableName() string {
-	return TableNameCorePrompt
+// TableName 返回 Prompt 的表名。
+func (Prompt) TableName() string { return TableNamePrompt }
+
+// PromptVersion 是一次内容与变量声明的不可变快照，插入后不修改、不软删。
+type PromptVersion struct {
+	ID           uint      `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	CreatedAt    time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
+	PromptID     uint      `gorm:"column:prompt_id;not null" json:"prompt_id"`
+	Content      string    `gorm:"column:content;type:text;not null" json:"content"`
+	VariableKeys []VarKey  `gorm:"column:variable_keys;type:json;not null;serializer:json" json:"variable_keys"`
+	CreatedByUin uint      `gorm:"column:created_by_uin;not null;default:0" json:"created_by_uin"`
 }
 
-// CorePromptList is a list alias of CorePrompt that provides collection methods such as ToMap.
-type CorePromptList []CorePrompt
+// TableName 返回 PromptVersion 的表名。
+func (PromptVersion) TableName() string { return TableNamePromptVersion }
 
-// ToMap 按 ID 为键将列表转为 map
-func (l CorePromptList) ToMap() map[uint]CorePrompt {
-	m := make(map[uint]CorePrompt, len(l))
-	for _, v := range l {
-		m[v.ID] = v
-	}
-	return m
-}
+// PromptList 是 Prompt 的切片别名。
+type PromptList []Prompt
 
-// TableNameCorePromptVersion prompt 版本表名
-const TableNameCorePromptVersion = "core_prompt_version"
-
-// CorePromptVersion prompt 版本实体，记录某次模板内容与变量声明的快照
-type CorePromptVersion struct {
-	gorm.Model
-	CompanyID    uint            `gorm:"column:company_id;type:bigint unsigned;not null;comment:公司ID" json:"company_id"`
-	Uin          uint            `gorm:"column:uin;type:bigint unsigned;not null;default:0;comment:创建人UIN" json:"uin"`
-	PromptID     uint            `gorm:"column:prompt_id;type:bigint unsigned;not null;comment:关联主表ID;index:idx_cpv_tid" json:"prompt_id"`
-	Content      string          `gorm:"column:content;type:text;not null;comment:模板内容(Go template语法,包含占位符{{.VarName}})" json:"content"`
-	VariableKeys json.RawMessage `gorm:"column:variable_keys;type:json;comment:本版本声明的变量清单(含名称、类型、校验规则)" json:"variable_keys"`
-	CreatedUin   uint            `gorm:"column:created_uin;type:bigint unsigned;not null;default:0;comment:创建人UIN" json:"created_uin"`
-	UpdatedUin   uint            `gorm:"column:updated_uin;type:bigint unsigned;not null;default:0;comment:更新人UIN" json:"updated_uin"`
-}
-
-// TableName 返回 CorePromptVersion 表名
-func (CorePromptVersion) TableName() string {
-	return TableNameCorePromptVersion
-}
-
-// CorePromptVersionList is a list alias of CorePromptVersion that provides collection methods such as ToMap.
-type CorePromptVersionList []CorePromptVersion
-
-// ToMap 按 ID 为键将列表转为 map
-func (l CorePromptVersionList) ToMap() map[uint]CorePromptVersion {
-	m := make(map[uint]CorePromptVersion, len(l))
-	for _, v := range l {
-		m[v.ID] = v
-	}
-	return m
-}
+// PromptVersionList 是 PromptVersion 的切片别名。
+type PromptVersionList []PromptVersion
