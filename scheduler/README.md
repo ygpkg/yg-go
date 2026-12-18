@@ -27,6 +27,7 @@ scheduler/
 ├── sql_test.go     SQL 契约：clock_timestamp()、无 now()、拿锁/复核分步、占位符个数、摘要/截断
 ├── ddl_contract_test.go  字段/索引/注释/幂等/无 CHECK/无外键 与设计逐项对账
 ├── scheduler_test.go      fake store + 手动 Clock 的循环/认领/接管/panic/timeout/Stop/清理单测
+├── pgstore_mock_test.go  假 database/sql 驱动 + 真实 gorm postgres dialector：pgStore 的 SQL 组装/参数/扫描（非 PG，不触网）
 ├── pg_test.go           真 PG 集成测试（需显式 YGG_SCHEDULER_PG_DSN；默认全部 Skip）
 └── fake_store_test.go   仅测试用 fakeClock/fakeStore（不依赖数据库）
 ```
@@ -278,7 +279,8 @@ go build ./...
 - `status_test.go`：状态白名单、终态、6×6 迁移矩阵穷举（含 `running→running`、终态再迁移、未知状态）；
 - `sql_test.go`：运行期 SQL **不含 `now()`**、每条都用 `clock_timestamp()`；`INSERT … ON CONFLICT DO NOTHING RETURNING`；接管 `FOR UPDATE SKIP LOCKED` + 两条语句（拿锁 SQL 不含 lease/time 条件，复核 SQL 用 `lease_until > clock_timestamp()`）；`finish` 的防御性 WHERE；cleanup 仅终态；每条 SQL 的 `?` 占位符个数；摘要/错误截断；
 - `scheduler_test.go`：默认配置（15s/120s/3/5m/30d/1h）；Register 校验与 Start/Stop 幂等；一槽一条/同槽不重复/漏槽不补建；两实例并发同槽只一个 handler；租约过期接管（attempt+1、started_at/summary 等重置、旧 attempt 终态失租不覆盖新 owner）；attempt=3 → `max_attempts`、槽 >5m → `slot_too_old`（`max_attempts` 优先）、终态化不改 attempt 不调 handler；终态不认领、handler error 不退出循环、下个周期继续；不同周期重叠执行；panic→failed；error 截断；handler timeout（忽略 ctx 也不阻塞调度器）；Stop 取消在途 handler 并等待；父 ctx 取消停止循环；循环按注入 Clock 的 `TickInterval` 等待且 claim/takeover 失败不退出；清理 30 天只删终态、超龄 running 保留、按 1h 节流；`VerifyLease` 拒绝非事务句柄（不发起网络）；
-- `ddl_contract_test.go`：字段顺序/类型/可空/默认逐项对账设计；三条索引；表与每列注释；幂等（仅 `IF NOT EXISTS`、无 DROP/ALTER/DML）；无 `CHECK`、无 `REFERENCES`/`FOREIGN KEY`；`ddl.Postgres()` 与 `scheduler/ddl/postgres.sql` 逐字一致（`ddl/ddl_test.go` 也测 embed）。
+- `ddl_contract_test.go`：字段顺序/类型/可空/默认逐项对账设计；三条索引；表与每列注释；幂等（仅 `IF NOT EXISTS`、无 DROP/ALTER/DML）；无 `CHECK`、无 `REFERENCES`/`FOREIGN KEY`；`ddl.Postgres()` 与 `scheduler/ddl/postgres.sql` 逐字一致（`ddl/ddl_test.go` 也测 embed）；
+- `pgstore_mock_test.go`：最小 `database/sql` 假驱动 + 真实 gorm postgres dialector（`DisableAutomaticPing`，不触网、不写任何库），覆盖 `pgStore` 的真实 gorm `Raw/Rows/Exec` 路径——`?`→`$n` 绑定、参数顺序/类型（uuid 字符串走 text、float64 秒、int64 attempt、成功时 error=NULL）、`RETURNING` 扫描、`ON CONFLICT` 0 行→`(nil,nil)`、锁 id→`clock_timestamp()` 复核→接管/终态化/终态 UPDATE 的参数与 SQL、`VerifyLease` 在 gorm 事务里两步查询、`Finish(0 行)`→`ErrLeaseLost`、`Cleanup` 只绑定 succeeded/failed。**它不是 PostgreSQL**：不验证行锁/事务隔离/`clock_timestamp()` 求值时机，这些仍只由 PG 集成测试证明。
 
 ### PostgreSQL 集成测试（**默认全部 Skip；当前 BLOCKED：未获用户写库授权**）
 
