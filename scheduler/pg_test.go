@@ -17,8 +17,10 @@ package scheduler
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -150,6 +152,23 @@ func pgLoadRow(t *testing.T, db *gorm.DB, id string) pgRun {
 		t.Fatalf("iterate run %s: %v", id, err)
 	}
 	return r
+}
+
+// pgSummaryEqual 按 JSON 语义比较 core_scheduled_run.summary_json 的文本与期望字面量。
+//
+// PostgreSQL 的 jsonb 输出会规范化空白与键序（{"owner":"new"} 读出来是 {"owner": "new"}），
+// 不能按字符串直接相等；这里把两边都解成 any 后比较，避免对 jsonb 的格式化细节做断言。
+func pgSummaryEqual(t *testing.T, got, want string) bool {
+	t.Helper()
+	var gotValue, wantValue any
+	if err := json.Unmarshal([]byte(got), &gotValue); err != nil {
+		t.Errorf("summary_json 不是合法 JSON: %q: %v", got, err)
+		return false
+	}
+	if err := json.Unmarshal([]byte(want), &wantValue); err != nil {
+		t.Fatalf("测试期望的 summary JSON 非法: %q: %v", want, err)
+	}
+	return reflect.DeepEqual(gotValue, wantValue)
 }
 
 func pgRowsForTask(t *testing.T, db *gorm.DB, taskKey string) []pgRun {
@@ -354,7 +373,7 @@ func TestPGTwoInstancesSameSlotSingleHandler(t *testing.T) {
 	if r.Error.Valid {
 		t.Errorf("success error = %q, want NULL", r.Error.String)
 	}
-	if want := `{"owner":"` + r.WorkerID + `"}`; r.Summary != want {
+	if want := `{"owner":"` + r.WorkerID + `"}`; !pgSummaryEqual(t, r.Summary, want) {
 		t.Errorf("summary_json = %q, want %q", r.Summary, want)
 	}
 }
@@ -485,7 +504,7 @@ func TestPGTakeoverLeaseExpiryAndOldAttemptFencing(t *testing.T) {
 		return pgLoadRow(t, db, claimOld.RunID).Status == string(StatusSucceeded)
 	})
 	row2 := pgLoadRow(t, db, claimOld.RunID)
-	if row2.Attempt != 2 || row2.WorkerID != "pg-fresh" || row2.Summary != `{"owner":"new"}` || row2.Error.Valid {
+	if row2.Attempt != 2 || row2.WorkerID != "pg-fresh" || !pgSummaryEqual(t, row2.Summary, `{"owner":"new"}`) || row2.Error.Valid {
 		t.Errorf("new owner terminal row = %+v", row2)
 	}
 	if !row2.FinishedAt.Valid || !row2.DurationMs.Valid {
@@ -498,7 +517,7 @@ func TestPGTakeoverLeaseExpiryAndOldAttemptFencing(t *testing.T) {
 	}
 	row3 := pgLoadRow(t, db, claimOld.RunID)
 	if row3.Status != string(StatusSucceeded) || row3.Attempt != 2 ||
-		row3.WorkerID != "pg-fresh" || row3.Summary != `{"owner":"new"}` {
+		row3.WorkerID != "pg-fresh" || !pgSummaryEqual(t, row3.Summary, `{"owner":"new"}`) {
 		t.Errorf("late old terminal write overwrote new owner's result: %+v", row3)
 	}
 }
@@ -776,7 +795,7 @@ func TestPGExpiredTakeoverMaxAttemptsAndSlotTooOld(t *testing.T) {
 	idTake := uuid.NewString()
 	seed(idMax, 3, 0, 30, 1)     // attempt=3 → max_attempts
 	seed(idOld, 1, -360, 5, 1)   // 6m 前、attempt=1 → slot_too_old
-	seed(idBoth, 3, -360, 10, 1) // attempt=3 且超龄 → 固定 max_attempts 优先
+	seed(idBoth, 3, -420, 10, 1) // attempt=3 且超龄（7m 前；不能与 idOld 同槽，唯一键冲突）→ 固定 max_attempts 优先
 	seed(idTake, 2, -240, 20, 1) // attempt=2、4m 前（未超 5m）→ 接管 attempt=3 并执行
 
 	ctx := context.Background()
@@ -793,7 +812,7 @@ func TestPGExpiredTakeoverMaxAttemptsAndSlotTooOld(t *testing.T) {
 	}
 
 	take := pgLoadRow(t, db, idTake)
-	if take.Attempt != 3 || take.WorkerID != "pg-expire" || take.Summary != `{"ok":true}` {
+	if take.Attempt != 3 || take.WorkerID != "pg-expire" || !pgSummaryEqual(t, take.Summary, `{"ok":true}`) {
 		t.Errorf("takeover target = %+v, want succeeded attempt=3 worker=pg-expire summary ok", take)
 	}
 	if !take.FinishedAt.Valid || !take.DurationMs.Valid {
@@ -1040,7 +1059,7 @@ func TestPGLoopStartAndStop(t *testing.T) {
 		t.Errorf("rows after Stop = %d, want 1", n)
 	}
 	r := pgRowsForTask(t, db, taskKey)[0]
-	if r.Summary != `{"loop":true}` || !r.FinishedAt.Valid || r.Attempt != 1 {
+	if !pgSummaryEqual(t, r.Summary, `{"loop":true}`) || !r.FinishedAt.Valid || r.Attempt != 1 {
 		t.Errorf("loop run row = %+v, want succeeded attempt1 summary loop:true", r)
 	}
 }
